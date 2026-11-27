@@ -35,8 +35,43 @@ const AVATAR_COLORS = [
 // rooms: Map<roomId, Map<peerId, Peer>>
 const rooms = new Map();
 
+const DEFAULT_PUBLIC_ORIGIN = 'https://streamdisc-11jorge.onrender.com';
+const INDEX_HTML_PATH = path.join(__dirname, 'public', 'index.html');
+const indexHtmlTemplate = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+
+function getRequestOrigin(req) {
+  const forwardedProto = (req.headers['x-forwarded-proto'] || '').toString().split(',')[0].trim();
+  const forwardedHost = (req.headers['x-forwarded-host'] || '').toString().split(',')[0].trim();
+  const host = forwardedHost || req.get('host');
+  if (host) {
+    const proto = forwardedProto || req.protocol || 'https';
+    return `${proto}://${host}`;
+  }
+  return publicBaseUrl || DEFAULT_PUBLIC_ORIGIN;
+}
+
+function escapeHtmlAttr(str) {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function sendIndexWithMeta(req, res) {
+  const origin = getRequestOrigin(req).replace(/\/$/, '');
+  const pageUrl = escapeHtmlAttr(`${origin}${req.originalUrl || '/'}`);
+  const imageUrl = escapeHtmlAttr(`${origin}/og-image.jpg`);
+  const html = indexHtmlTemplate
+    .replaceAll('content="https://streamdisc-11jorge.onrender.com/og-image.jpg"', `content="${imageUrl}"`)
+    .replaceAll('content="https://streamdisc-11jorge.onrender.com/"', `content="${pageUrl}"`);
+
+  res.type('html').send(html);
+}
+
 app.use(express.json());
-app.use(express.static(path.join(__dirname, 'public')));
+app.get('/', sendIndexWithMeta);
+app.use(express.static(path.join(__dirname, 'public'), { index: false }));
 
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', activeRooms: rooms.size, publicBaseUrl, tunnelStatus });
@@ -71,9 +106,7 @@ app.get('/api/telemetry', (_req, res) => {
   res.json({ count: recentTelemetry.length, entries: recentTelemetry.slice(-40) });
 });
 
-app.get('/sala/:roomId', (_req, res) => {
-  res.sendFile(path.join(__dirname, 'public', 'index.html'));
-});
+app.get('/sala/:roomId', sendIndexWithMeta);
 
 function sanitizeText(str, maxLen = 32) {
   if (typeof str !== 'string') return '';
