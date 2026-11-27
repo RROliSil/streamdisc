@@ -375,6 +375,8 @@ wss.on('connection', (ws) => {
           fps,
           captureFps: typeof msg.captureFps === 'number' ? msg.captureFps : undefined,
           mbps,
+          encoder: sanitizeText(msg.encoder || '', 32) || undefined,
+          limitReason: sanitizeText(msg.limitReason || '', 24) || undefined,
           bufferLagMs: typeof msg.bufferLagMs === 'number' ? msg.bufferLagMs : undefined,
           droppedFrames: typeof msg.droppedFrames === 'number' ? msg.droppedFrames : undefined,
           surface: sanitizeText(msg.surface || '', 20)

@@ -16,7 +16,7 @@
       width: 1280,
       height: 720,
       fps: 60,
-      maxBitrate: 20_000_000,
+      maxBitrate: 300_000_000,
       relayBitrate: 2_300_000,
       label: '720p 60fps'
     },
@@ -24,7 +24,7 @@
       width: 1920,
       height: 1080,
       fps: 60,
-      maxBitrate: 35_000_000,
+      maxBitrate: 300_000_000,
       relayBitrate: 2_800_000,
       label: '1080p 60fps'
     }
@@ -796,12 +796,37 @@
   });
 
   // ==================== WEBRTC OUTBOUND (STREAMER -> VIEWER) ====================
-  function optimizeGamingSdp(sdpStr, maxKbps = 35000) {
+  function optimizeGamingSdp(sdpStr, maxKbps = 300000) {
     if (typeof sdpStr !== 'string') return sdpStr;
     // Remove 'a=content:slides' so Chromium WebRTC uses 60fps realtime video mode instead of 30fps screencast mode!
     let out = sdpStr.replace(/^a=content:slides\r?\n/gim, '');
-    const startKbps = Math.min(15000, maxKbps);
-    const minKbps = Math.min(8000, startKbps);
+
+    // Inject b=AS and b=TIAS inside m=video section so WebRTC BWE unlocks up to 300 Mbps immediately
+    const lines = out.split(/\r?\n/);
+    const rebuilt = [];
+    let inVideo = false;
+    let addedBandwidth = false;
+    for (const line of lines) {
+      if (line.startsWith('m=video')) {
+        inVideo = true;
+        addedBandwidth = false;
+      } else if (line.startsWith('m=')) {
+        inVideo = false;
+      }
+      if (inVideo && /^b=(AS|TIAS):/i.test(line)) {
+        continue;
+      }
+      rebuilt.push(line);
+      if (inVideo && !addedBandwidth && line.startsWith('c=IN ')) {
+        rebuilt.push(`b=AS:${maxKbps}`);
+        rebuilt.push(`b=TIAS:${maxKbps * 1000}`);
+        addedBandwidth = true;
+      }
+    }
+    out = rebuilt.join('\r\n');
+
+    const startKbps = Math.min(25000, maxKbps);
+    const minKbps = Math.min(12000, startKbps);
     out = out.replace(
       /^(a=fmtp:\d+\s+(?:level-asymmetry-allowed|profile-level-id|packetization-mode|max-fr)[^\r\n]*)/gim,
       (line) => {
@@ -1752,16 +1777,57 @@
     telemetryTick += 1;
     const now = performance.now();
 
-    // Send streamer capture telemetry every 2s
+    // Send streamer capture + outbound-rtp encoder/upload telemetry every 2s
     if (telemetryTick % 2 === 0 && (localScreenStream || localCamStream)) {
       const vTrack = (localScreenStream || localCamStream)?.getVideoTracks()[0];
       const settings = vTrack && typeof vTrack.getSettings === 'function' ? vTrack.getSettings() : {};
+      let encoder = '';
+      let limitReason = '';
+      let sentFps;
+      let totalUploadMbps = 0;
+
+      for (const out of outboundPCs.values()) {
+        if (!out.pc || out.pc.connectionState !== 'connected') continue;
+        try {
+          const stats = await out.pc.getStats();
+          let bytesSent = 0;
+          stats.forEach((rep) => {
+            if (rep.type === 'outbound-rtp' && rep.kind === 'video') {
+              bytesSent += rep.bytesSent || 0;
+              if (rep.encoderImplementation) encoder = rep.encoderImplementation;
+              if (rep.qualityLimitationReason) limitReason = rep.qualityLimitationReason;
+              if (typeof rep.framesPerSecond === 'number') sentFps = Math.round(rep.framesPerSecond);
+            }
+          });
+          const dt = (now - (out.lastBytesTime || now)) / 1000;
+          if (dt >= 0.8 && out.lastBytesSent > 0 && bytesSent >= out.lastBytesSent) {
+            totalUploadMbps += ((bytesSent - out.lastBytesSent) * 8) / (dt * 1_000_000);
+          }
+          out.lastBytesSent = bytesSent;
+          out.lastBytesTime = now;
+        } catch {}
+      }
+
+      const localTile = activeTiles.get(`${myPeerId}:screen`);
+      if (localTile) {
+        const badge = localTile.el.querySelector('.tile-stats-tag');
+        if (badge && outboundPCs.size > 0) {
+          const encShort = encoder ? ` • ${encoder}` : '';
+          const fpsTxt = typeof sentFps === 'number' ? `${sentFps} FPS` : '60 FPS';
+          badge.textContent = `🚀 ${fpsTxt} • ${totalUploadMbps.toFixed(1)} Mbps${encShort}`;
+        }
+      }
+
       sendWs({
         type: 'telemetry',
         role: 'streamer',
         mode: relaySubscribersCount > 0 ? 'cloudflare-direto' : 'webrtc-p2p',
         res: settings.width && settings.height ? `${settings.width}x${settings.height}` : '-',
+        fps: sentFps,
         captureFps: settings.frameRate ? Math.round(settings.frameRate) : undefined,
+        mbps: outboundPCs.size > 0 ? Number(totalUploadMbps.toFixed(2)) : undefined,
+        encoder,
+        limitReason,
         surface: settings.displaySurface || '-'
       });
     }
