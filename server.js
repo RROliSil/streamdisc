@@ -1,5 +1,4 @@
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
@@ -18,41 +17,6 @@ let activeTunnel = null;
 
 const TELEMETRY_FILE = path.join(__dirname, 'telemetry.log');
 const recentTelemetry = [];
-
-function detectHostDirectIps() {
-  const nets = os.networkInterfaces();
-  const vpnIps = [];
-  const lanIps = [];
-
-  for (const [name, list] of Object.entries(nets)) {
-    if (!Array.isArray(list)) continue;
-    for (const info of list) {
-      if (info.family !== 'IPv4' && info.family !== 4) continue;
-      if (info.internal) continue;
-      const ip = info.address;
-      if (!ip || ip.startsWith('169.254.') || ip.startsWith('127.')) continue;
-
-      // Radmin VPN (26.x), Hamachi (25.x), Tailscale (100.x), ZeroTier/WireGuard
-      if (
-        ip.startsWith('26.') ||
-        ip.startsWith('25.') ||
-        ip.startsWith('100.') ||
-        /radmin|tailscale|zerotier|wireguard|hamachi/i.test(name)
-      ) {
-        vpnIps.push(ip);
-      } else {
-        lanIps.push(ip);
-      }
-    }
-  }
-
-  return {
-    allIps: [...new Set([...vpnIps, ...lanIps])],
-    vpnIps: [...new Set(vpnIps)]
-  };
-}
-
-let currentHostIps = detectHostDirectIps();
 
 function recordTelemetry(entry) {
   recentTelemetry.push(entry);
@@ -79,19 +43,7 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.get('/api/info', (_req, res) => {
-  const isCloud = Boolean(
-    process.env.RENDER ||
-    process.env.RENDER_EXTERNAL_URL ||
-    process.env.RAILWAY_ENVIRONMENT ||
-    process.env.FLY_APP_NAME
-  );
-  res.json({
-    publicBaseUrl,
-    tunnelStatus,
-    isCloud,
-    hostIps: isCloud ? [] : currentHostIps.allIps,
-    vpnIps: isCloud ? [] : currentHostIps.vpnIps
-  });
+  res.json({ publicBaseUrl, tunnelStatus });
 });
 
 app.get('/api/rooms', (_req, res) => {
@@ -240,12 +192,6 @@ wss.on('connection', (ws) => {
       currentRoomId = roomId;
       currentPeerId = peerId;
 
-      const isCloud = Boolean(
-        process.env.RENDER ||
-        process.env.RENDER_EXTERNAL_URL ||
-        process.env.RAILWAY_ENVIRONMENT ||
-        process.env.FLY_APP_NAME
-      );
       sendJson(ws, {
         type: 'welcome',
         peerId,
@@ -253,9 +199,7 @@ wss.on('connection', (ws) => {
         self: serializePeer(peer),
         peers: existingPeers,
         publicBaseUrl,
-        tunnelStatus,
-        hostIps: isCloud ? [] : currentHostIps.allIps,
-        vpnIps: isCloud ? [] : currentHostIps.vpnIps
+        tunnelStatus
       });
 
       broadcastToRoom(roomId, {
@@ -522,24 +466,6 @@ function broadcastAllClients(payload) {
     }
   });
 }
-
-// Auto-detect Radmin VPN / Tailscale / LAN changes every 4s without needing server restart
-setInterval(() => {
-  const next = detectHostDirectIps();
-  const prevKey = currentHostIps.allIps.join(',');
-  const nextKey = next.allIps.join(',');
-  if (prevKey !== nextKey) {
-    currentHostIps = next;
-    if (next.vpnIps.length > 0) {
-      console.log(`🟢 Rede direta VPN detectada automaticamente: ${next.vpnIps.join(', ')}`);
-    }
-    broadcastAllClients({
-      type: 'host-ips',
-      hostIps: next.allIps,
-      vpnIps: next.vpnIps
-    });
-  }
-}, 4000);
 
 async function startAutoTunnel() {
   const isCloud = Boolean(

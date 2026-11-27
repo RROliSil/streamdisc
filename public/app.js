@@ -2,44 +2,21 @@
   'use strict';
 
   const RTC_CONFIG = {
-    iceCandidatePoolSize: 4,
+    iceCandidatePoolSize: 8,
     iceServers: [
       { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun2.l.google.com:19302' },
       { urls: 'stun:stun.cloudflare.com:3478' }
     ]
   };
-  let hostDirectIps = [];
-  let hostVpnIps = [];
-
-  function expandCandidateWithHostIps(cand) {
-    const out = [cand];
-    if (!cand || typeof cand.candidate !== 'string' || hostDirectIps.length === 0) {
-      return out;
-    }
-    // Brave & Edge obfuscate Radmin VPN (26.x.x.x) / Tailscale (100.x.x.x) / LAN IPs as *.local mDNS,
-    // which fails over VPNs. Synthesize direct IPv4 host candidates so UDP P2P connects instantly!
-    if (/\.local\b/i.test(cand.candidate) && /\btyp host\b/i.test(cand.candidate)) {
-      for (const ip of hostDirectIps) {
-        const rewritten = cand.candidate.replace(/[a-z0-9-]+\.local\b/i, ip);
-        if (rewritten !== cand.candidate) {
-          out.push({
-            candidate: rewritten,
-            sdpMid: cand.sdpMid,
-            sdpMLineIndex: cand.sdpMLineIndex,
-            usernameFragment: cand.usernameFragment
-          });
-        }
-      }
-    }
-    return out;
-  }
 
   const QUALITY_PRESETS = {
     '720p60': {
       width: 1280,
       height: 720,
       fps: 60,
-      maxBitrate: 12_000_000,
+      maxBitrate: 20_000_000,
       relayBitrate: 2_300_000,
       label: '720p 60fps'
     },
@@ -47,7 +24,7 @@
       width: 1920,
       height: 1080,
       fps: 60,
-      maxBitrate: 18_000_000,
+      maxBitrate: 35_000_000,
       relayBitrate: 2_800_000,
       label: '1080p 60fps'
     }
@@ -83,7 +60,6 @@
   const btnCopyLink = document.getElementById('btn-copy-link');
   const btnBoxCopy = document.getElementById('btn-box-copy');
   const tunnelBadge = document.getElementById('tunnel-badge');
-  const vpnStatusPill = document.getElementById('vpn-status-pill');
   const inviteUrlDisplay = document.getElementById('invite-url-display');
   const btnHeroScreen = document.getElementById('btn-hero-screen');
   const btnScreen = document.getElementById('btn-screen');
@@ -184,39 +160,6 @@
   // ==================== JOIN & WEBSOCKET ====================
   const activeRoomsBox = document.getElementById('active-rooms-box');
   const activeRoomsList = document.getElementById('active-rooms-list');
-  let browserVpnIps = [];
-
-  async function detectBrowserVpnIp() {
-    try {
-      const pc = new RTCPeerConnection({ iceServers: [] });
-      pc.createDataChannel('vpn_probe');
-      pc.onicecandidate = (ev) => {
-        const candStr = ev.candidate?.candidate || '';
-        const match = candStr.match(/\b((?:26|25|100)\.\d{1,3}\.\d{1,3}\.\d{1,3})\b/);
-        if (match && match[1] && !browserVpnIps.includes(match[1])) {
-          browserVpnIps.push(match[1]);
-          if (!hostDirectIps.includes(match[1])) hostDirectIps.unshift(match[1]);
-          if (!hostVpnIps.includes(match[1])) hostVpnIps.unshift(match[1]);
-          updateInviteLinkUI();
-        }
-      };
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      setTimeout(() => pc.close(), 2000);
-    } catch {}
-  }
-
-  async function unlockBrowserVpnCandidates() {
-    try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
-      // 10ms permission check unlocks real Radmin VPN (26.x.x.x) IPs natively in Chrome/Brave/Edge for ALL friends!
-      const s = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-      s.getTracks().forEach((t) => t.stop());
-      await detectBrowserVpnIp();
-    } catch {
-      await detectBrowserVpnIp();
-    }
-  }
 
   async function loadActiveRoomsDirectory() {
     if (!activeRoomsBox || !activeRoomsList) return;
@@ -271,7 +214,6 @@
     const room = inputRoom.value.trim() || '11jorge';
     localStorage.setItem('streamdisc_name', name);
     clearInterval(roomsPollTimer);
-    unlockBrowserVpnCandidates();
     connectToRoom(name, room);
   });
 
@@ -315,8 +257,6 @@
         selfPeer = msg.self;
         if (typeof msg.publicBaseUrl === 'string') publicBaseUrl = msg.publicBaseUrl;
         if (typeof msg.tunnelStatus === 'string') tunnelStatus = msg.tunnelStatus;
-        if (Array.isArray(msg.hostIps)) hostDirectIps = msg.hostIps;
-        if (Array.isArray(msg.vpnIps)) hostVpnIps = msg.vpnIps;
 
         history.replaceState(null, '', `/sala/${encodeURIComponent(currentRoomId)}`);
         roomTitle.textContent = currentRoomId;
@@ -345,23 +285,6 @@
         updateInviteLinkUI();
         if (publicBaseUrl) {
           showToast('🌐 Link público HTTPS pronto para enviar aos amigos!');
-        }
-        break;
-      }
-
-      case 'host-ips': {
-        const hadVpn = hostVpnIps.length > 0;
-        if (Array.isArray(msg.hostIps)) hostDirectIps = msg.hostIps;
-        if (Array.isArray(msg.vpnIps)) hostVpnIps = msg.vpnIps;
-        updateInviteLinkUI();
-        // If Radmin VPN / Tailscale just connected while watching on fallback relay, auto-upgrade to 60 FPS P2P!
-        if (!hadVpn && hostVpnIps.length > 0) {
-          showToast('🟢 Radmin/VPN detectada — ativando 60 FPS P2P!');
-          for (const [streamerId, r] of inboundRelays.entries()) {
-            if (r.active) {
-              requestWatchStream(streamerId, false);
-            }
-          }
         }
         break;
       }
@@ -873,12 +796,12 @@
   });
 
   // ==================== WEBRTC OUTBOUND (STREAMER -> VIEWER) ====================
-  function optimizeGamingSdp(sdpStr, maxKbps = 18000) {
+  function optimizeGamingSdp(sdpStr, maxKbps = 35000) {
     if (typeof sdpStr !== 'string') return sdpStr;
     // Remove 'a=content:slides' so Chromium WebRTC uses 60fps realtime video mode instead of 30fps screencast mode!
     let out = sdpStr.replace(/^a=content:slides\r?\n/gim, '');
-    const startKbps = Math.min(8000, maxKbps);
-    const minKbps = Math.min(4000, startKbps);
+    const startKbps = Math.min(15000, maxKbps);
+    const minKbps = Math.min(8000, startKbps);
     out = out.replace(
       /^(a=fmtp:\d+\s+(?:level-asymmetry-allowed|profile-level-id|packetization-mode|max-fr)[^\r\n]*)/gim,
       (line) => {
@@ -977,19 +900,17 @@
 
     pc.onicecandidate = (ev) => {
       if (!ev.candidate) return;
-      for (const cand of expandCandidateWithHostIps(ev.candidate)) {
-        const iceMsg = {
-          type: 'webrtc-ice',
-          targetId: viewerId,
-          offerId,
-          pcRole: 'from-streamer',
-          candidate: cand
-        };
-        if (offerDispatched) {
-          sendWs(iceMsg);
-        } else {
-          localIceBuffer.push(iceMsg);
-        }
+      const iceMsg = {
+        type: 'webrtc-ice',
+        targetId: viewerId,
+        offerId,
+        pcRole: 'from-streamer',
+        candidate: ev.candidate
+      };
+      if (offerDispatched) {
+        sendWs(iceMsg);
+      } else {
+        localIceBuffer.push(iceMsg);
       }
     };
 
@@ -1440,49 +1361,54 @@
 
     pc.onicecandidate = (ev) => {
       if (!ev.candidate) return;
-      for (const cand of expandCandidateWithHostIps(ev.candidate)) {
-        const iceMsg = {
-          type: 'webrtc-ice',
-          targetId: streamerId,
-          offerId,
-          pcRole: 'from-viewer',
-          candidate: cand
-        };
-        if (answerDispatched) {
-          sendWs(iceMsg);
-        } else {
-          localAnswerIceBuffer.push(iceMsg);
-        }
+      const iceMsg = {
+        type: 'webrtc-ice',
+        targetId: streamerId,
+        offerId,
+        pcRole: 'from-viewer',
+        candidate: ev.candidate
+      };
+      if (answerDispatched) {
+        sendWs(iceMsg);
+      } else {
+        localAnswerIceBuffer.push(iceMsg);
       }
     };
 
     pc.oniceconnectionstatechange = () => {
       const state = pc.iceConnectionState;
       if (state === 'checking') {
-        updateStreamerStatusBadge(streamerId, 'Conectando rota...');
+        updateStreamerStatusBadge(streamerId, 'Conectando P2P direto...');
       } else if (state === 'connected' || state === 'completed') {
         clearTimeout(entry.watchdogTimer);
         entry.retries = 0;
-        updateStreamerStatusBadge(streamerId, 'Conectado');
+        updateStreamerStatusBadge(streamerId, '🟢 P2P Direto');
       } else if (state === 'failed') {
         clearTimeout(entry.watchdogTimer);
-        if (!manuallyPausedStreamers.has(streamerId)) {
-          startRelayWatch(streamerId);
+        if (entry.retries < 1 && !manuallyPausedStreamers.has(streamerId)) {
+          updateStreamerStatusBadge(streamerId, 'Reconectando P2P...');
+          setTimeout(() => requestWatchStream(streamerId, true), 900);
+        } else {
+          updateStreamerStatusBadge(streamerId, '⚠️ NAT bloqueou P2P (clique 🔄 ou ⚡ Direto)');
         }
       }
     };
 
-    // Give direct P2P / Radmin VPN / Tailscale 5.5s priority before falling back to Cloudflare tunnel
-    const watchdogMs = 5500;
+    // Pure P2P upload priority: never auto-downgrade to 2 Mbps tunnel! Retry P2P once, else warn clearly.
     entry.watchdogTimer = setTimeout(() => {
       if (inboundPCs.get(streamerId) !== entry) return;
       const hasDecodedFrames = Array.from(activeTiles.values()).some(
         (t) => t.peerId === streamerId && isValidVideo(t.video)
       );
       if (!hasDecodedFrames && !manuallyPausedStreamers.has(streamerId)) {
-        startRelayWatch(streamerId);
+        if (entry.retries < 1) {
+          updateStreamerStatusBadge(streamerId, 'Tentando P2P novamente...');
+          requestWatchStream(streamerId, true);
+        } else {
+          updateStreamerStatusBadge(streamerId, '⚠️ NAT bloqueou P2P (clique 🔄 ou ⚡ Direto)');
+        }
       }
-    }, watchdogMs);
+    }, 8500);
 
     pc.ontrack = (ev) => {
       const remoteStream = ev.streams[0] || new MediaStream([ev.track]);
@@ -2036,16 +1962,6 @@
           tunnelBadge.textContent = '🔗 Copiar Link Local';
         }
       }
-
-      if (vpnStatusPill) {
-        if (hostVpnIps.length > 0) {
-          vpnStatusPill.classList.remove('connecting');
-          vpnStatusPill.textContent = `🟢 VPN P2P Ativa (${hostVpnIps[0]})`;
-        } else {
-          vpnStatusPill.classList.add('connecting');
-          vpnStatusPill.textContent = '🟡 Sem Radmin VPN';
-        }
-      }
     }
 
   async function copyRoomLink() {
@@ -2069,8 +1985,6 @@
     .then((info) => {
       if (info.publicBaseUrl) publicBaseUrl = info.publicBaseUrl;
       if (info.tunnelStatus) tunnelStatus = info.tunnelStatus;
-      if (Array.isArray(info.hostIps)) hostDirectIps = info.hostIps;
-      if (Array.isArray(info.vpnIps)) hostVpnIps = info.vpnIps;
       updateInviteLinkUI();
     })
     .catch(() => {});
