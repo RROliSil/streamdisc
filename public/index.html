@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Streamdisc — Live entre Amigos</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%235865F2'/><polygon points='25,18 47,32 25,46' fill='white'/></svg>" />
+  <link rel="stylesheet" href="/style.css?v=10" />
+</head>
+<body>
+  <!-- Tela de Entrada (Join Modal) -->
+  <div id="join-screen" class="join-overlay">
+    <div class="join-card">
+      <div class="brand-header">
+        <div class="brand-logo">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+            <line x1="8" y1="21" x2="16" y2="21"></line>
+            <line x1="12" y1="17" x2="12" y2="21"></line>
+            <polygon points="10 7.5 15 10 10 12.5 10 7.5" fill="currentColor"></polygon>
+          </svg>
+        </div>
+        <div>
+          <h1>Streamdisc</h1>
+          <p>Transmita tela, jogos e câmera direto pelo navegador — sem instalar nada.</p>
+        </div>
+      </div>
+
+      <div id="insecure-warning" class="alert-warning hidden">
+        <strong>Atenção (HTTPS necessário):</strong> Você abriu via rede sem HTTPS. Para liberar compartilhamento de tela para amigos, use um link <code>https://</code> (Cloudflare Tunnel / Render) ou <code>http://localhost:3000</code> no seu PC.
+      </div>
+
+      <div id="active-rooms-box" class="active-rooms-box hidden">
+        <span class="field-label">SALAS ATIVAS AGORA (CLIQUE PARA ENTRAR)</span>
+        <div id="active-rooms-list" class="active-rooms-list"></div>
+      </div>
+
+      <form id="join-form" autocomplete="off">
+        <label class="field-label" for="input-name">SEU APELIDO</label>
+        <input id="input-name" type="text" maxlength="28" placeholder="Ex: Sxrtudv, Lord, EduXmt..." required />
+
+        <label class="field-label" for="input-room">ENTRAR OU CRIAR NOVA SALA</label>
+        <input id="input-room" type="text" maxlength="36" placeholder="Digite qualquer nome (ex: 11jorge, sala2)..." value="11jorge" required />
+
+        <button type="submit" class="btn-primary btn-full">
+          Entrar na Sala
+        </button>
+      </form>
+
+      <div class="join-tip">
+        💡 Continue na call de voz do Discord normalmente e use o Streamdisc para compartilhar a tela com áudio do jogo!
+      </div>
+    </div>
+  </div>
+
+  <!-- App Principal -->
+  <div id="app-shell" class="app-shell hidden">
+    <!-- Sidebar Esquerda: Participantes da Sala -->
+    <aside class="sidebar">
+      <div class="server-header">
+        <div class="room-badge">
+          <span class="hash">#</span>
+          <span id="room-title">11jorge</span>
+        </div>
+        <button id="btn-copy-link" class="btn-icon-pill" title="Copiar link de convite para colar no Discord">
+          🔗 Convidar
+        </button>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="section-label">
+          <span>NA SALA — <span id="peer-count">1</span></span>
+        </div>
+        <ul id="peers-list" class="peers-list"></ul>
+
+        <div id="live-diagnostics-section" class="diagnostics-section hidden">
+          <div class="section-label" style="margin-top: 14px;">DIAGNÓSTICO DA LIVE</div>
+          <ul id="diagnostics-list" class="diagnostics-list"></ul>
+        </div>
+      </div>
+
+      <!-- Configurações rápidas de qualidade -->
+      <div class="quality-panel">
+        <div class="section-label">QUALIDADE DA SUA LIVE</div>
+        <select id="select-quality" class="select-dark">
+          <option value="720p60" selected>720p 60fps</option>
+          <option value="1080p60">1080p 60fps</option>
+        </select>
+        <select id="select-hint" class="select-dark" style="margin-top: 6px;">
+          <option value="motion" selected>Modo Jogo</option>
+          <option value="detail">Modo Texto / Nitidez Estática</option>
+        </select>
+        <div id="gamer-tip-box" class="gamer-tip-box">
+          🎮 <strong>Dica 60 FPS no Valorant:</strong> Deixe o jogo em <em>Tela Cheia em Janela</em> ou compartilhe a aba <strong>Tela Inteira</strong> (+ marcar áudio do sistema).
+        </div>
+      </div>
+
+      <!-- Barra de Usuário estilo Discord -->
+      <div class="user-footer">
+        <div class="user-self">
+          <div id="self-avatar" class="avatar">EU</div>
+          <div class="user-meta">
+            <span id="self-name" class="user-name">Jogador</span>
+            <span id="self-status" class="user-substatus">Conectado</span>
+          </div>
+        </div>
+        <button id="btn-leave" class="btn-danger-ghost" title="Trocar ou criar outra sala">Salas</button>
+      </div>
+    </aside>
+
+    <!-- Área Central: Palco de Streams -->
+    <main class="stage-area">
+      <header class="stage-topbar">
+        <div class="topbar-left">
+          <span class="live-dot-header"></span>
+          <span id="stage-subtitle">Palco de Transmissão</span>
+          <button id="tunnel-badge" class="tunnel-badge connecting" title="Clique para copiar o link público HTTPS para mandar aos amigos">
+            ⏳ Gerando link público...
+          </button>
+          <span id="vpn-status-pill" class="tunnel-badge connecting" style="cursor:default;" title="Status da rede virtual P2P de alta velocidade">
+            ⚪ Sem VPN local
+          </span>
+        </div>
+        <div class="topbar-right">
+          <label class="toggle-chip" title="Carregar automaticamente quando alguém abrir live">
+            <input type="checkbox" id="chk-autowatch" checked />
+            <span>Auto-assistir</span>
+          </label>
+          <button id="btn-toggle-chat" class="btn-secondary-sm">💬 Chat <span id="chat-unread" class="badge-unread hidden">0</span></button>
+        </div>
+      </header>
+
+      <!-- Container de Streams + Reações Flutuantes -->
+      <div id="stage-viewport" class="stage-viewport">
+        <div id="empty-stage" class="empty-stage">
+          <div class="empty-icon">🖥️</div>
+          <h2>Ninguém está streamando ainda</h2>
+          <p>Mande o link abaixo no Discord para seus amigos entrarem pelo navegador sem instalar nada:</p>
+          <div class="invite-box">
+            <span class="invite-label">LINK PRONTO PARA ENVIAR NO DISCORD</span>
+            <div class="invite-row">
+              <input id="invite-url-display" type="text" readonly value="Gerando link HTTPS automático..." />
+              <button id="btn-box-copy" type="button" class="btn-primary">📋 Copiar</button>
+            </div>
+          </div>
+          <div class="empty-actions">
+            <button id="btn-hero-screen" class="btn-primary">🖥️ Transmitir Minha Tela</button>
+          </div>
+        </div>
+
+        <div id="streams-grid" class="streams-grid hidden"></div>
+        <div id="reactions-layer" class="reactions-layer"></div>
+      </div>
+
+      <!-- Barra Inferior de Controles (Estilo Call Discord) -->
+      <footer class="controls-bar">
+        <div class="controls-group">
+          <button id="btn-screen" class="ctrl-btn" title="Compartilhar Tela / Jogo (com áudio)">
+            <span class="ctrl-icon">🖥️</span>
+            <span class="ctrl-label">Transmitir Tela</span>
+          </button>
+
+          <button id="btn-cam" class="ctrl-btn" title="Ligar / Desligar Webcam">
+            <span class="ctrl-icon">📷</span>
+            <span class="ctrl-label">Ligar Câmera</span>
+          </button>
+
+          <button id="btn-mic" class="ctrl-btn" title="Microfone opcional (mantenha desligado se já estiver em call no Discord)">
+            <span class="ctrl-icon">🎙️</span>
+            <span class="ctrl-label">Mic (Off)</span>
+          </button>
+        </div>
+
+        <div class="reactions-bar" title="Enviar reação na tela">
+          <button class="emoji-btn" data-emoji="🔥">🔥</button>
+          <button class="emoji-btn" data-emoji="😂">😂</button>
+          <button class="emoji-btn" data-emoji="💀">💀</button>
+          <button class="emoji-btn" data-emoji="🎮">🎮</button>
+          <button class="emoji-btn" data-emoji="👏">👏</button>
+          <button class="emoji-btn" data-emoji="👀">👀</button>
+        </div>
+      </footer>
+    </main>
+
+    <!-- Painel Direito: Chat Rápido da Sala -->
+    <aside id="chat-panel" class="chat-panel hidden">
+      <div class="chat-header">
+        <span>💬 Chat da Sala</span>
+        <button id="btn-close-chat" class="btn-close-icon" title="Fechar chat">✕</button>
+      </div>
+      <div id="chat-messages" class="chat-messages"></div>
+      <form id="chat-form" class="chat-form" autocomplete="off">
+        <input id="chat-input" type="text" maxlength="280" placeholder="Mandar mensagem na live..." />
+        <button type="submit" class="btn-send">Enviar</button>
+      </form>
+    </aside>
+  </div>
+
+  <!-- Toast de aviso -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js?v=10"></script>
+</body>
+</html>

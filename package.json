@@ -1,0 +1,20 @@
+{
+  "name": "streamdisc",
+  "version": "1.1.0",
+  "description": "Plataforma leve de transmissão de tela e câmera 60 FPS via WebRTC P2P no navegador.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "ws": "^8.18.0"
+  },
+  "optionalDependencies": {
+    "cloudflared": "^0.7.3"
+  }
+}
