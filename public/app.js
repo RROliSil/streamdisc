@@ -479,13 +479,21 @@
         const out = outboundPCs.get(msg.senderId);
         if (!out) return;
         if (msg.offerId && out.offerId && msg.offerId !== out.offerId) return;
-        await out.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        const preset = currentPreset();
+        const maxKbps = Math.round(preset.maxBitrate / 1000);
+        try {
+          const tunedAnswerSdp = optimizeGamingSdp(msg.sdp.sdp, maxKbps);
+          await out.pc.setRemoteDescription(
+            new RTCSessionDescription({ type: msg.sdp.type, sdp: tunedAnswerSdp })
+          );
+        } catch {
+          await out.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        }
         for (const cand of out.pendingCandidates) {
           await out.pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
         }
         out.pendingCandidates = [];
-        const preset = currentPreset();
-        const initialBitrate = Math.min(preset.maxBitrate, 8_000_000);
+        const initialBitrate = Math.min(preset.maxBitrate, 10_000_000);
         for (const sender of out.pc.getSenders()) {
           if (sender.track && sender.track.kind === 'video') {
             boostVideoSenderBitrate(sender, initialBitrate, preset.fps);
@@ -865,6 +873,22 @@
   });
 
   // ==================== WEBRTC OUTBOUND (STREAMER -> VIEWER) ====================
+  function optimizeGamingSdp(sdpStr, maxKbps = 18000) {
+    if (typeof sdpStr !== 'string') return sdpStr;
+    // Remove 'a=content:slides' so Chromium WebRTC uses 60fps realtime video mode instead of 30fps screencast mode!
+    let out = sdpStr.replace(/^a=content:slides\r?\n/gim, '');
+    const startKbps = Math.min(8000, maxKbps);
+    const minKbps = Math.min(4000, startKbps);
+    out = out.replace(
+      /^(a=fmtp:\d+\s+(?:level-asymmetry-allowed|profile-level-id|packetization-mode|max-fr)[^\r\n]*)/gim,
+      (line) => {
+        if (/apt=/i.test(line) || /x-google-max-bitrate/i.test(line)) return line;
+        return `${line};x-google-min-bitrate=${minKbps};x-google-start-bitrate=${startKbps};x-google-max-bitrate=${maxKbps}`;
+      }
+    );
+    return out;
+  }
+
   function preferUniversalVideoCodecs(pc) {
     try {
       if (!window.RTCRtpReceiver || typeof RTCRtpReceiver.getCapabilities !== 'function') return;
@@ -1012,13 +1036,22 @@
     });
 
     const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
+    const maxKbps = Math.round(currentPreset().maxBitrate / 1000);
+    const tunedOfferSdp = optimizeGamingSdp(offer.sdp, maxKbps);
+    let finalLocalDesc = offer;
+    try {
+      await pc.setLocalDescription({ type: offer.type, sdp: tunedOfferSdp });
+      finalLocalDesc = pc.localDescription;
+    } catch {
+      await pc.setLocalDescription(offer);
+      finalLocalDesc = { type: pc.localDescription.type, sdp: optimizeGamingSdp(pc.localDescription.sdp, maxKbps) };
+    }
 
     sendWs({
       type: 'webrtc-offer',
       targetId: viewerId,
       offerId,
-      sdp: pc.localDescription,
+      sdp: finalLocalDesc,
       streams: streamsMeta
     });
 
