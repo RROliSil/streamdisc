@@ -16,7 +16,7 @@
       width: 1280,
       height: 720,
       fps: 60,
-      maxBitrate: 300_000_000,
+      maxBitrate: 25_000_000,
       relayBitrate: 2_300_000,
       label: '720p 60fps'
     },
@@ -24,7 +24,7 @@
       width: 1920,
       height: 1080,
       fps: 60,
-      maxBitrate: 300_000_000,
+      maxBitrate: 45_000_000,
       relayBitrate: 2_800_000,
       label: '1080p 60fps'
     }
@@ -796,12 +796,12 @@
   });
 
   // ==================== WEBRTC OUTBOUND (STREAMER -> VIEWER) ====================
-  function optimizeGamingSdp(sdpStr, maxKbps = 300000) {
+  function optimizeGamingSdp(sdpStr, maxKbps = 45000) {
     if (typeof sdpStr !== 'string') return sdpStr;
     // Remove 'a=content:slides' so Chromium WebRTC uses 60fps realtime video mode instead of 30fps screencast mode!
     let out = sdpStr.replace(/^a=content:slides\r?\n/gim, '');
 
-    // Inject b=AS and b=TIAS inside m=video section so WebRTC BWE unlocks up to 300 Mbps immediately
+    // Inject driver-safe b=AS and b=TIAS inside m=video section (25-45 Mbps)
     const lines = out.split(/\r?\n/);
     const rebuilt = [];
     let inVideo = false;
@@ -825,10 +825,10 @@
     }
     out = rebuilt.join('\r\n');
 
-    const startKbps = Math.min(25000, maxKbps);
-    const minKbps = Math.min(12000, startKbps);
+    const startKbps = Math.min(10000, maxKbps);
+    const minKbps = Math.min(4000, startKbps);
     out = out.replace(
-      /^(a=fmtp:\d+\s+(?:level-asymmetry-allowed|profile-level-id|packetization-mode|max-fr)[^\r\n]*)/gim,
+      /^(a=fmtp:\d+\s+(?:profile-id=|level-asymmetry-allowed|profile-level-id|packetization-mode|max-fr)[^\r\n]*)/gim,
       (line) => {
         if (/apt=/i.test(line) || /x-google-max-bitrate/i.test(line)) return line;
         return `${line};x-google-min-bitrate=${minKbps};x-google-start-bitrate=${startKbps};x-google-max-bitrate=${maxKbps}`;
@@ -843,34 +843,14 @@
       const caps = RTCRtpReceiver.getCapabilities('video');
       if (!caps || !caps.codecs) return;
 
-      const mode = selectCodec ? selectCodec.value : 'h264_gpu';
-      // Never use AV1 because Edge without Store AV1 codec outputs 2x2 black frames
+      // Never use AV1 (causes 2x2 black screen on Edge without AV1 Store extension)
       const safeCodecs = caps.codecs.filter((c) => c.mimeType.toLowerCase() !== 'video/av1');
 
-      let preferred = [];
-      if (mode === 'h264_gpu') {
-        // Prefer Constrained Baseline / Baseline H.264 (42e0 / 4200): NVENC/AMD GPU accelerated at 60-120fps AND 100% decoded by Edge/Chrome/Brave!
-        const h264Baseline = safeCodecs.filter(
-          (c) =>
-            c.mimeType.toLowerCase() === 'video/h264' &&
-            /profile-level-id=(42e0|4200)/i.test(c.sdpFmtpLine || '')
-        );
-        const h264Other = safeCodecs.filter(
-          (c) => c.mimeType.toLowerCase() === 'video/h264' && !h264Baseline.includes(c)
-        );
-        const vp8 = safeCodecs.filter((c) => c.mimeType.toLowerCase() === 'video/vp8');
-        preferred = [...h264Baseline, ...vp8, ...h264Other];
-      } else if (mode === 'vp9') {
-        const vp9 = safeCodecs.filter((c) => c.mimeType.toLowerCase() === 'video/vp9');
-        const vp8 = safeCodecs.filter((c) => c.mimeType.toLowerCase() === 'video/vp8');
-        preferred = [...vp9, ...vp8];
-      } else {
-        const vp8 = safeCodecs.filter((c) => c.mimeType.toLowerCase() === 'video/vp8');
-        preferred = [...vp8];
-      }
-
-      const remaining = safeCodecs.filter((c) => !preferred.includes(c));
-      const ordered = [...preferred, ...remaining];
+      // Prefer VP9 and VP8 first to avoid Windows D3D12 H.264 Level 3.1 (42e01f) 15-30fps macroblock cap!
+      const vp9 = safeCodecs.filter((c) => c.mimeType.toLowerCase() === 'video/vp9');
+      const vp8 = safeCodecs.filter((c) => c.mimeType.toLowerCase() === 'video/vp8');
+      const remaining = safeCodecs.filter((c) => !vp9.includes(c) && !vp8.includes(c));
+      const ordered = [...vp9, ...vp8, ...remaining];
       if (ordered.length === 0) return;
 
       for (const transceiver of pc.getTransceivers()) {
