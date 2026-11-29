@@ -430,7 +430,7 @@ wss.on('connection', (ws) => {
       }
 
       case 'reaction': {
-        const allowed = ['🔥', '😂', '💀', '👏', '🎮', '❤️', '👀'];
+        const allowed = ['🔥', '😂', '💀', '👏', '🎮', '❤️', '👀', 'custom:emote1'];
         if (!allowed.includes(msg.emoji)) return;
         broadcastToRoom(currentRoomId, {
           type: 'reaction',

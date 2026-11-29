@@ -11,21 +11,23 @@
     ]
   };
 
+  const TOTAL_OUTBOUND_BITRATE_CAP = 12_000_000;
+
   const QUALITY_PRESETS = {
     '720p60': {
       width: 1280,
       height: 720,
       fps: 60,
-      maxBitrate: 25_000_000,
-      relayBitrate: 2_300_000,
+      maxBitrate: 4_500_000,
+      relayBitrate: 2_500_000,
       label: '720p 60fps'
     },
     '1080p60': {
       width: 1920,
       height: 1080,
       fps: 60,
-      maxBitrate: 45_000_000,
-      relayBitrate: 2_800_000,
+      maxBitrate: 7_000_000,
+      relayBitrate: 3_500_000,
       label: '1080p 60fps'
     }
   };
@@ -403,7 +405,8 @@
         if (!out) return;
         if (msg.offerId && out.offerId && msg.offerId !== out.offerId) return;
         const preset = currentPreset();
-        const maxKbps = Math.round(preset.maxBitrate / 1000);
+        const perViewerBitrate = getPerViewerBitrate(preset);
+        const maxKbps = Math.round(perViewerBitrate / 1000);
         try {
           const tunedAnswerSdp = optimizeGamingSdp(msg.sdp.sdp, maxKbps);
           await out.pc.setRemoteDescription(
@@ -416,15 +419,16 @@
           await out.pc.addIceCandidate(new RTCIceCandidate(cand)).catch(() => {});
         }
         out.pendingCandidates = [];
-        const initialBitrate = Math.min(preset.maxBitrate, 10_000_000);
+        const initialBitrate = Math.min(perViewerBitrate, 3_000_000);
         for (const sender of out.pc.getSenders()) {
           if (sender.track && sender.track.kind === 'video') {
             boostVideoSenderBitrate(sender, initialBitrate, preset.fps);
           } else if (sender.track && sender.track.kind === 'audio') {
-            boostAudioSenderBitrate(sender, 192_000);
+            boostAudioSenderBitrate(sender, 128_000);
           }
         }
         scheduleAdaptiveBitrateUpgrade(out.pc);
+        rebalanceOutboundBitrates();
         break;
       }
 
@@ -766,10 +770,11 @@
       track.contentHint = selectHint.value;
     }
     const preset = currentPreset();
+    const targetBitrate = getPerViewerBitrate(preset);
     for (const out of outboundPCs.values()) {
       for (const sender of out.pc.getSenders()) {
         if (sender.track && sender.track.kind === 'video') {
-          boostVideoSenderBitrate(sender, preset.maxBitrate, preset.fps);
+          boostVideoSenderBitrate(sender, targetBitrate, preset.fps);
         }
       }
     }
@@ -796,12 +801,31 @@
   });
 
   // ==================== WEBRTC OUTBOUND (STREAMER -> VIEWER) ====================
-  function optimizeGamingSdp(sdpStr, maxKbps = 45000) {
+  function getPerViewerBitrate(preset = currentPreset()) {
+    const viewerCount = Math.max(1, outboundPCs.size);
+    const fairShare = Math.floor(TOTAL_OUTBOUND_BITRATE_CAP / viewerCount);
+    return Math.max(1_500_000, Math.min(preset.maxBitrate, fairShare));
+  }
+
+  function rebalanceOutboundBitrates() {
+    const preset = currentPreset();
+    const targetBitrate = getPerViewerBitrate(preset);
+    for (const out of outboundPCs.values()) {
+      if (!out.pc || out.pc.connectionState !== 'connected') continue;
+      for (const sender of out.pc.getSenders()) {
+        if (sender.track && sender.track.kind === 'video') {
+          boostVideoSenderBitrate(sender, targetBitrate, preset.fps);
+        }
+      }
+    }
+  }
+
+  function optimizeGamingSdp(sdpStr, maxKbps = 7000) {
     if (typeof sdpStr !== 'string') return sdpStr;
     // Remove 'a=content:slides' so Chromium WebRTC uses 60fps realtime video mode instead of 30fps screencast mode!
     let out = sdpStr.replace(/^a=content:slides\r?\n/gim, '');
 
-    // Inject driver-safe b=AS and b=TIAS inside m=video section (25-45 Mbps)
+    // Inject driver-safe b=AS and b=TIAS inside m=video section
     const lines = out.split(/\r?\n/);
     const rebuilt = [];
     let inVideo = false;
@@ -825,8 +849,8 @@
     }
     out = rebuilt.join('\r\n');
 
-    const startKbps = Math.min(10000, maxKbps);
-    const minKbps = Math.min(4000, startKbps);
+    const startKbps = Math.min(2500, maxKbps);
+    const minKbps = Math.min(1200, startKbps);
     out = out.replace(
       /^(a=fmtp:\d+\s+(?:profile-id=|level-asymmetry-allowed|profile-level-id|packetization-mode|max-fr)[^\r\n]*)/gim,
       (line) => {
@@ -839,18 +863,37 @@
 
   function preferUniversalVideoCodecs(pc) {
     try {
-      if (!window.RTCRtpReceiver || typeof RTCRtpReceiver.getCapabilities !== 'function') return;
-      const caps = RTCRtpReceiver.getCapabilities('video');
+      const caps =
+        (window.RTCRtpSender && typeof RTCRtpSender.getCapabilities === 'function'
+          ? RTCRtpSender.getCapabilities('video')
+          : null) ||
+        (window.RTCRtpReceiver && typeof RTCRtpReceiver.getCapabilities === 'function'
+          ? RTCRtpReceiver.getCapabilities('video')
+          : null);
       if (!caps || !caps.codecs) return;
 
       // Never use AV1 (causes 2x2 black screen on Edge without AV1 Store extension)
       const safeCodecs = caps.codecs.filter((c) => c.mimeType.toLowerCase() !== 'video/av1');
 
-      // Prefer VP9 and VP8 first to avoid Windows D3D12 H.264 Level 3.1 (42e01f) 15-30fps macroblock cap!
-      const vp9 = safeCodecs.filter((c) => c.mimeType.toLowerCase() === 'video/vp9');
+      // Prefer GPU-accelerated H.264 first (avoids 100% CPU libvpx saturation during gaming!)
+      const h264All = safeCodecs.filter((c) => c.mimeType.toLowerCase() === 'video/h264');
+      const h264Score = (c) => {
+        const fmtp = (c.sdpFmtpLine || '').toLowerCase();
+        let score = 0;
+        if (fmtp.includes('packetization-mode=1')) score += 10;
+        if (fmtp.includes('profile-level-id=64')) score += 6; // High profile
+        else if (fmtp.includes('profile-level-id=4d')) score += 5; // Main profile
+        else if (fmtp.includes('profile-level-id=42e0')) score += 4; // Constrained Baseline
+        if (/profile-level-id=[0-9a-f]{4}(?:2[89a-f]|3[0-9a-f])/.test(fmtp)) score += 3; // Level >= 4.0
+        return score;
+      };
+      const h264 = [...h264All].sort((a, b) => h264Score(b) - h264Score(a));
       const vp8 = safeCodecs.filter((c) => c.mimeType.toLowerCase() === 'video/vp8');
-      const remaining = safeCodecs.filter((c) => !vp9.includes(c) && !vp8.includes(c));
-      const ordered = [...vp9, ...vp8, ...remaining];
+      const vp9 = safeCodecs.filter((c) => c.mimeType.toLowerCase() === 'video/vp9');
+      const remaining = safeCodecs.filter(
+        (c) => !h264.includes(c) && !vp8.includes(c) && !vp9.includes(c)
+      );
+      const ordered = [...h264, ...vp8, ...vp9, ...remaining];
       if (ordered.length === 0) return;
 
       for (const transceiver of pc.getTransceivers()) {
@@ -880,7 +923,8 @@
           }
         });
         const preset = currentPreset();
-        const targetBitrate = isRelay ? Math.min(preset.maxBitrate, 5_500_000) : preset.maxBitrate;
+        const perViewer = getPerViewerBitrate(preset);
+        const targetBitrate = isRelay ? Math.min(perViewer, 3_500_000) : perViewer;
         for (const sender of pc.getSenders()) {
           if (sender.track && sender.track.kind === 'video') {
             await boostVideoSenderBitrate(sender, targetBitrate, preset.fps);
@@ -962,7 +1006,7 @@
     });
 
     const offer = await pc.createOffer();
-    const maxKbps = Math.round(currentPreset().maxBitrate / 1000);
+    const maxKbps = Math.round(getPerViewerBitrate() / 1000);
     const tunedOfferSdp = optimizeGamingSdp(offer.sdp, maxKbps);
     let finalLocalDesc = offer;
     try {
@@ -1249,6 +1293,7 @@
       entry.pc.onconnectionstatechange = null;
       entry.pc.close();
       outboundPCs.delete(viewerId);
+      rebalanceOutboundBitrates();
     }
   }
 
@@ -1948,14 +1993,26 @@
     chatPanel.classList.add('hidden');
   });
 
+  const CUSTOM_EMOTES = {
+    'custom:emote1': '/emotes/custom-emote.png'
+  };
+
   function spawnFloatingReaction(emoji, senderName) {
     const el = document.createElement('div');
     el.className = 'floating-reaction';
     el.style.left = `${12 + Math.random() * 76}%`;
 
-    const em = document.createElement('span');
-    em.className = 'emoji';
-    em.textContent = emoji;
+    let em;
+    if (CUSTOM_EMOTES[emoji]) {
+      em = document.createElement('img');
+      em.className = 'emoji-img';
+      em.src = CUSTOM_EMOTES[emoji];
+      em.alt = '';
+    } else {
+      em = document.createElement('span');
+      em.className = 'emoji';
+      em.textContent = emoji;
+    }
 
     const who = document.createElement('span');
     who.className = 'who';

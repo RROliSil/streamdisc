@@ -917,7 +917,17 @@ body {
   padding: 4px 6px;
   border-radius: 50%;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   transition: transform 0.12s, background 0.12s;
+}
+
+.emoji-btn img {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+  display: block;
 }
 
 .emoji-btn:hover {
@@ -945,6 +955,13 @@ body {
 
 .floating-reaction .emoji {
   font-size: 2rem;
+}
+
+.floating-reaction .emoji-img {
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.45));
 }
 
 .floating-reaction .who {
