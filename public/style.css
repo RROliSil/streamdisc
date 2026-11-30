@@ -1103,3 +1103,76 @@ body {
     display: none;
   }
 }
+
+/* ==================== ISOLATED AUDIO PANEL (NO DISCORD) ==================== */
+.audio-isolation-panel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.audio-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+  margin-bottom: 6px;
+}
+
+.btn-refresh-audio {
+  background: transparent;
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 0.72rem;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+
+.btn-refresh-audio:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-main);
+}
+
+.audio-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.audio-status-badge {
+  font-size: 0.71rem;
+  font-weight: 600;
+  color: #57f287;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.audio-status-badge.muted {
+  color: var(--text-muted);
+}
+
+.audio-status-badge.error {
+  color: #faa61a;
+}
+
+.audio-vu-track {
+  width: 64px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.audio-vu-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #23a55a 0%, #57f287 70%, #fee75c 100%);
+  transition: width 60ms linear;
+}

@@ -2,14 +2,72 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
-const { exec } = require('child_process');
+const { exec, execFile, spawn } = require('child_process');
 const express = require('express');
 const { WebSocketServer, WebSocket } = require('ws');
 
 const PORT = process.env.PORT || 3000;
 const app = express();
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws', perMessageDeflate: false });
+const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+const audioWss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+
+const AUDIO_CAPTURE_DIR = path.join(__dirname, 'audio-capture');
+const AUDIO_CAPTURE_CS = path.join(AUDIO_CAPTURE_DIR, 'StreamdiscAudioCapture.cs');
+const AUDIO_CAPTURE_EXE = path.join(AUDIO_CAPTURE_DIR, 'StreamdiscAudioCapture.exe');
+const CSC_PATH = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe';
+const activeAudioProcs = new Set();
+
+function isLoopbackRequest(req) {
+  if (req.headers['x-forwarded-for'] || req.headers['cf-connecting-ip']) {
+    return false;
+  }
+  const addr = req.socket?.remoteAddress || '';
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
+function ensureAudioCaptureBinary() {
+  if (process.platform !== 'win32') return false;
+  if (fs.existsSync(AUDIO_CAPTURE_EXE)) return true;
+  if (!fs.existsSync(AUDIO_CAPTURE_CS) || !fs.existsSync(CSC_PATH)) return false;
+  try {
+    require('child_process').execFileSync(
+      CSC_PATH,
+      ['/nologo', '/optimize+', '/platform:x64', `/out:${AUDIO_CAPTURE_EXE}`, AUDIO_CAPTURE_CS],
+      { timeout: 15000, stdio: 'ignore' }
+    );
+    return fs.existsSync(AUDIO_CAPTURE_EXE);
+  } catch {
+    return false;
+  }
+}
+
+server.on('upgrade', (req, socket, head) => {
+  let pathname = '';
+  try {
+    pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+  } catch {
+    socket.destroy();
+    return;
+  }
+
+  if (pathname === '/ws') {
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  } else if (pathname === '/ws-audio') {
+    if (!isLoopbackRequest(req) || !ensureAudioCaptureBinary()) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    audioWss.handleUpgrade(req, socket, head, (ws) => {
+      audioWss.emit('connection', ws, req);
+    });
+  } else {
+    socket.destroy();
+  }
+});
 
 let publicBaseUrl = process.env.RENDER_EXTERNAL_URL || '';
 let tunnelStatus = publicBaseUrl ? 'ready' : 'connecting';
@@ -104,6 +162,56 @@ app.get('/api/rooms', (_req, res) => {
 
 app.get('/api/telemetry', (_req, res) => {
   res.json({ count: recentTelemetry.length, entries: recentTelemetry.slice(-40) });
+});
+
+app.use('/api/audio', (req, res, next) => {
+  if (isLoopbackRequest(req)) {
+    res.setHeader('Access-Control-Allow-Origin', req.headers.origin || '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Private-Network', 'true');
+  }
+  if (req.method === 'OPTIONS') {
+    return res.sendStatus(204);
+  }
+  next();
+});
+
+app.get('/api/audio/capabilities', (req, res) => {
+  const local = isLoopbackRequest(req);
+  const supported = local && ensureAudioCaptureBinary();
+  res.json({
+    supported,
+    local,
+    platform: process.platform,
+    sampleRate: 48000,
+    channels: 2
+  });
+});
+
+app.get('/api/audio/windows', (req, res) => {
+  if (!isLoopbackRequest(req)) {
+    return res.status(403).json({ error: 'Localhost only' });
+  }
+  if (!ensureAudioCaptureBinary()) {
+    return res.status(501).json({ error: 'WASAPI capture unavailable' });
+  }
+  execFile(
+    AUDIO_CAPTURE_EXE,
+    ['--list'],
+    { timeout: 4000, maxBuffer: 1024 * 1024, windowsHide: true },
+    (err, stdout) => {
+      if (err) {
+        return res.status(500).json({ error: 'Failed to list windows', windows: [] });
+      }
+      try {
+        const parsed = JSON.parse(stdout.trim());
+        res.json(parsed);
+      } catch {
+        res.status(500).json({ error: 'Invalid window list output', windows: [] });
+      }
+    }
+  );
 });
 
 app.get('/sala/:roomId', sendIndexWithMeta);
@@ -493,6 +601,103 @@ const heartbeatInterval = setInterval(() => {
 
 wss.on('close', () => clearInterval(heartbeatInterval));
 
+// Local WASAPI Process Loopback Audio Stream (/ws-audio)
+audioWss.on('connection', (ws, req) => {
+  let proc = null;
+
+  function killCurrentProc() {
+    if (!proc) return;
+    const old = proc;
+    proc = null;
+    activeAudioProcs.delete(old);
+    try {
+      old.stdout?.removeAllListeners();
+      old.stderr?.removeAllListeners();
+      old.removeAllListeners();
+      old.kill();
+    } catch {}
+  }
+
+  function startCapture(mode, pid) {
+    killCurrentProc();
+    let args = null;
+    if (mode === 'pid') {
+      const numericPid = Number.parseInt(pid, 10);
+      if (!Number.isInteger(numericPid) || numericPid <= 0) {
+        sendJson(ws, { type: 'audio-error', message: 'PID inválido.' });
+        return;
+      }
+      args = ['--capture-pid', String(numericPid)];
+    } else if (mode === 'exclude-discord') {
+      args = ['--exclude-discord'];
+    } else {
+      sendJson(ws, { type: 'audio-error', message: 'Modo de áudio inválido.' });
+      return;
+    }
+
+    const child = spawn(AUDIO_CAPTURE_EXE, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+    proc = child;
+    activeAudioProcs.add(child);
+
+    let errText = '';
+    child.stdout.on('data', (chunk) => {
+      if (proc !== child || ws.readyState !== WebSocket.OPEN) return;
+      if (ws.bufferedAmount < 65536) {
+        ws.send(chunk, { binary: true });
+      }
+    });
+
+    child.stderr.on('data', (d) => {
+      errText += d.toString();
+    });
+
+    child.on('exit', (code) => {
+      activeAudioProcs.delete(child);
+      if (proc === child) {
+        proc = null;
+        if (code && code !== 0 && ws.readyState === WebSocket.OPEN) {
+          sendJson(ws, {
+            type: 'audio-error',
+            message: errText.trim() || `Captura encerrada (código ${code})`
+          });
+        }
+      }
+    });
+
+    sendJson(ws, { type: 'audio-started', mode, pid: mode === 'pid' ? Number(pid) : null });
+  }
+
+  try {
+    const parsedUrl = new URL(req.url, 'http://127.0.0.1');
+    const mode = parsedUrl.searchParams.get('mode') || '';
+    const pid = parsedUrl.searchParams.get('pid') || '';
+    if (mode) {
+      startCapture(mode, pid);
+    }
+  } catch {}
+
+  ws.on('message', (raw, isBinary) => {
+    if (isBinary) return;
+    let msg;
+    try {
+      msg = JSON.parse(raw.toString());
+    } catch {
+      return;
+    }
+    if (msg && msg.type === 'switch') {
+      startCapture(msg.mode, msg.pid);
+    } else if (msg && msg.type === 'stop') {
+      killCurrentProc();
+    }
+  });
+
+  ws.on('close', killCurrentProc);
+  ws.on('error', killCurrentProc);
+});
+
 function broadcastAllClients(payload) {
   const serialized = JSON.stringify(payload);
   wss.clients.forEach((client) => {
@@ -587,11 +792,14 @@ server.listen(PORT, () => {
   }
 });
 
-process.on('SIGINT', () => {
+function cleanupAndExit() {
+  for (const p of activeAudioProcs) {
+    try { p.kill(); } catch {}
+  }
+  activeAudioProcs.clear();
   if (activeTunnel) activeTunnel.stop();
   process.exit(0);
-});
-process.on('SIGTERM', () => {
-  if (activeTunnel) activeTunnel.stop();
-  process.exit(0);
-});
+}
+
+process.on('SIGINT', cleanupAndExit);
+process.on('SIGTERM', cleanupAndExit);

@@ -17,7 +17,7 @@
   <meta name="twitter:description" content="Transmita tela, jogos e câmera direto pelo navegador — sem instalar nada." />
   <meta name="twitter:image" content="https://streamdisc-11jorge.onrender.com/og-image.jpg" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%235865F2'/><polygon points='25,18 47,32 25,46' fill='white'/></svg>" />
-  <link rel="stylesheet" href="/style.css?v=14" />
+  <link rel="stylesheet" href="/style.css?v=16" />
 </head>
 <body>
   <!-- Tela de Entrada (Join Modal) -->
@@ -102,8 +102,25 @@
           <option value="motion" selected>Modo Jogo</option>
           <option value="detail">Modo Texto / Nitidez Estática</option>
         </select>
+        <div id="audio-isolation-panel" class="audio-isolation-panel hidden">
+          <div class="section-label audio-label-row">
+            <span>ÁUDIO DA LIVE (SEM DISCORD)</span>
+            <button id="btn-refresh-audio" type="button" class="btn-refresh-audio" title="Atualizar lista de jogos e janelas abertas">🔄</button>
+          </div>
+          <select id="select-audio-source" class="select-dark">
+            <option value="exclude-discord">🛡️ Tudo menos Discord (Automático)</option>
+            <option value="none">🔇 Sem áudio</option>
+          </select>
+          <div class="audio-status-row">
+            <span id="audio-isolation-status" class="audio-status-badge">🛡️ Discord bloqueado</span>
+            <div class="audio-vu-track" title="Nível do áudio capturado para a live">
+              <div id="audio-vu-fill" class="audio-vu-fill"></div>
+            </div>
+          </div>
+        </div>
+
         <div id="gamer-tip-box" class="gamer-tip-box">
-          🎮 <strong>Dica 60 FPS no Valorant:</strong> Deixe o jogo em <em>Tela Cheia em Janela</em> ou compartilhe a aba <strong>Tela Inteira</strong> (+ marcar áudio do sistema).
+          🎮 <strong>Dica 60 FPS:</strong> Deixe o jogo em <em>Tela Cheia</em> ou <em>Tela Cheia em Janela</em> e escolha o jogo em <strong>Áudio da Live</strong> — o Discord nunca vaza!
         </div>
       </div>
 
@@ -212,6 +229,6 @@
   <!-- Toast de aviso -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/app.js?v=15"></script>
+  <script src="/app.js?v=16"></script>
 </body>
 </html>

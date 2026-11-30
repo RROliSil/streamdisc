@@ -5,3 +5,5 @@ LINK_DA_SALA.txt
 telemetry.log
 turn-config.json
 Instalador_Radmin_VPN.exe
+
+audio-capture/*.exe

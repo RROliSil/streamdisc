@@ -50,6 +50,11 @@
   const selectQuality = document.getElementById('select-quality');
   const selectCodec = document.getElementById('select-codec');
   const selectHint = document.getElementById('select-hint');
+  const audioIsolationPanel = document.getElementById('audio-isolation-panel');
+  const selectAudioSource = document.getElementById('select-audio-source');
+  const btnRefreshAudio = document.getElementById('btn-refresh-audio');
+  const audioIsolationStatus = document.getElementById('audio-isolation-status');
+  const audioVuFill = document.getElementById('audio-vu-fill');
   const gamerTipBox = document.getElementById('gamer-tip-box');
   const chkAutoWatch = document.getElementById('chk-autowatch');
   const diagnosticsSection = document.getElementById('live-diagnostics-section');
@@ -97,6 +102,16 @@
   let localMicStream = null;
   let antiThrottleCtx = null;
   let releaseWakeLockFn = null;
+
+  // Local Isolated Audio Capture (Windows WASAPI Process Loopback - No Discord)
+  let isolatedAudioSupported = false;
+  let audioBridgeHttpBase = '';
+  let audioBridgeWsBase = '';
+  let isolatedAudioCtx = null;
+  let isolatedAudioWorklet = null;
+  let isolatedAudioDest = null;
+  let isolatedAudioWs = null;
+  let isolatedAudioTrack = null;
 
   // Outbound PCs (I am streaming TO viewerId): Map<viewerId, { pc: RTCPeerConnection, pendingCandidates: RTCIceCandidateInit[] }>
   const outboundPCs = new Map();
@@ -580,17 +595,310 @@
   function updateCaptureSurfaceTip(videoTrack) {
     if (!gamerTipBox || !videoTrack || typeof videoTrack.getSettings !== 'function') return;
     const settings = videoTrack.getSettings();
+    const audioNote = isolatedAudioSupported
+      ? ' Áudio isolado ativo (Discord bloqueado).'
+      : '';
     if (settings.displaySurface === 'window') {
       gamerTipBox.classList.add('warn');
       gamerTipBox.innerHTML =
-        '⚠️ <strong>Captura de Janela detectada:</strong> Se o Valorant parecer 30 FPS, mude o jogo para <em>Tela Cheia em Janela</em> ou compartilhe a aba <strong>Tela Inteira</strong>!';
-      showToast('💡 Dica Valorant: Tela Inteira ou Tela Cheia em Janela garante 60+ FPS cravados!');
+        `⚠️ <strong>Captura de Janela detectada:</strong> Se o jogo parecer 30 FPS, use <em>Tela Cheia em Janela</em> ou compartilhe <strong>Tela Inteira</strong>!${audioNote}`;
     } else if (settings.displaySurface === 'monitor') {
       gamerTipBox.classList.remove('warn');
       gamerTipBox.innerHTML =
-        '✅ <strong>Tela Inteira ativa:</strong> Modo ideal para cravar 60/120 FPS com aceleração máxima no Valorant!';
+        `✅ <strong>Tela Inteira ativa:</strong> 60 FPS liberado!${audioNote}`;
     }
   }
+
+  // ==================== ISOLATED GAME/WINDOW AUDIO (WASAPI, NO DISCORD) ====================
+  function parseAudioSourceValue(val) {
+    if (!val || val === 'none') return { mode: 'none', pid: null };
+    if (val === 'exclude-discord') return { mode: 'exclude-discord', pid: null };
+    if (val.startsWith('pid:')) {
+      const pid = Number.parseInt(val.slice(4), 10);
+      if (Number.isInteger(pid) && pid > 0) {
+        return { mode: 'pid', pid };
+      }
+    }
+    return { mode: 'exclude-discord', pid: null };
+  }
+
+  function updateAudioStatusBadge(text, stateClass = '') {
+    if (!audioIsolationStatus) return;
+    audioIsolationStatus.textContent = text;
+    audioIsolationStatus.classList.remove('muted', 'error');
+    if (stateClass) audioIsolationStatus.classList.add(stateClass);
+  }
+
+  function setVuMeter(level) {
+    if (!audioVuFill) return;
+    const pct = Math.min(100, Math.round(Math.pow(Math.max(0, level), 0.6) * 100));
+    audioVuFill.style.width = `${pct}%`;
+  }
+
+  function isLikelyGameProcess(procName) {
+    const p = (procName || '').toLowerCase();
+    return (
+      p.includes('valorant') ||
+      p.includes('cs2') ||
+      p.includes('csgo') ||
+      p.includes('league') ||
+      p.includes('fortnite') ||
+      p.includes('gta') ||
+      p.includes('minecraft') ||
+      p.includes('javaw') ||
+      p.includes('roblox') ||
+      p.includes('overwatch') ||
+      p.includes('apex') ||
+      p.includes('dota') ||
+      p.includes('r5apex') ||
+      p.includes('shipping') ||
+      p.includes('game')
+    );
+  }
+
+  async function refreshAudioWindowsList() {
+    if (!isolatedAudioSupported || !selectAudioSource) return;
+    try {
+      const res = await fetch(`${audioBridgeHttpBase}/api/audio/windows`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const prevVal = selectAudioSource.value;
+      const windows = Array.isArray(data.windows) ? data.windows : [];
+
+      selectAudioSource.innerHTML = '';
+
+      if (windows.length > 0) {
+        const grp = document.createElement('optgroup');
+        grp.label = '🎮 Jogos e Janelas Abertas (Somente esta janela)';
+        for (const w of windows) {
+          const opt = document.createElement('option');
+          opt.value = `pid:${w.pid}`;
+          const icon = isLikelyGameProcess(w.processName) ? '🎮' : '🪟';
+          const shortTitle = w.title.length > 34 ? `${w.title.slice(0, 34)}…` : w.title;
+          opt.textContent = `${icon} ${shortTitle} (${w.processName})`;
+          grp.appendChild(opt);
+        }
+        selectAudioSource.appendChild(grp);
+      }
+
+      const grpGeneral = document.createElement('optgroup');
+      grpGeneral.label = 'Opções Gerais';
+
+      const optExclude = document.createElement('option');
+      optExclude.value = 'exclude-discord';
+      optExclude.textContent = data.discordDetected
+        ? '🛡️ Tudo menos Discord (Automático)'
+        : '🛡️ Todo o PC (Discord bloqueado)';
+      grpGeneral.appendChild(optExclude);
+
+      const optNone = document.createElement('option');
+      optNone.value = 'none';
+      optNone.textContent = '🔇 Sem áudio';
+      grpGeneral.appendChild(optNone);
+
+      selectAudioSource.appendChild(grpGeneral);
+
+      // Restore previous selection if still present, else default to exclude-discord or first game
+      const stillExists = Array.from(selectAudioSource.options).some((o) => o.value === prevVal);
+      if (stillExists) {
+        selectAudioSource.value = prevVal;
+      } else {
+        const firstGame = windows.find((w) => isLikelyGameProcess(w.processName));
+        selectAudioSource.value = firstGame ? `pid:${firstGame.pid}` : 'exclude-discord';
+      }
+    } catch {}
+  }
+
+  async function probeAudioCapabilities(baseUrl) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1800);
+    try {
+      const res = await fetch(`${baseUrl}/api/audio/capabilities`, { signal: controller.signal });
+      if (!res.ok) return null;
+      const caps = await res.json();
+      return caps && caps.supported ? caps : null;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function initIsolatedAudio() {
+    if (!audioIsolationPanel || !selectAudioSource) return;
+    try {
+      let caps = await probeAudioCapabilities('');
+      if (caps) {
+        audioBridgeHttpBase = '';
+        audioBridgeWsBase = '';
+      } else {
+        // When opened on Render/HTTPS cloud link, auto-detect local Streamdisc Windows bridge on 127.0.0.1:3000
+        caps = await probeAudioCapabilities('http://127.0.0.1:3000');
+        if (caps) {
+          audioBridgeHttpBase = 'http://127.0.0.1:3000';
+          audioBridgeWsBase = 'ws://127.0.0.1:3000';
+        }
+      }
+      if (!caps) return;
+
+      isolatedAudioSupported = true;
+      audioIsolationPanel.classList.remove('hidden');
+      await refreshAudioWindowsList();
+
+      if (btnRefreshAudio) {
+        btnRefreshAudio.addEventListener('click', async () => {
+          await refreshAudioWindowsList();
+          showToast('🔄 Lista de jogos e janelas atualizada');
+        });
+      }
+
+      selectAudioSource.addEventListener('focus', () => {
+        refreshAudioWindowsList();
+      });
+
+      selectAudioSource.addEventListener('change', async () => {
+        const parsed = parseAudioSourceValue(selectAudioSource.value);
+        if (!localScreenStream) {
+          updateAudioStatusBadge(
+            parsed.mode === 'none' ? '🔇 Sem áudio' : '🛡️ Discord bloqueado',
+            parsed.mode === 'none' ? 'muted' : ''
+          );
+          return;
+        }
+
+        // Live switching mid-stream without restarting video!
+        if (parsed.mode === 'none') {
+          stopIsolatedAudioCapture();
+          for (const t of localScreenStream.getAudioTracks()) {
+            localScreenStream.removeTrack(t);
+            t.stop();
+          }
+          updateAudioStatusBadge('🔇 Sem áudio', 'muted');
+          await refreshAllOutboundViewers();
+          showToast('🔇 Áudio da transmissão mutado');
+          return;
+        }
+
+        if (isolatedAudioWs && isolatedAudioWs.readyState === WebSocket.OPEN && isolatedAudioTrack) {
+          isolatedAudioWorklet?.port.postMessage('reset');
+          isolatedAudioWs.send(JSON.stringify({ type: 'switch', mode: parsed.mode, pid: parsed.pid }));
+          const label = selectAudioSource.options[selectAudioSource.selectedIndex]?.textContent || 'Janela';
+          updateAudioStatusBadge('🛡️ Discord bloqueado');
+          showToast(`🔊 Áudio alterado para: ${label}`);
+        } else {
+          // Previously had no audio track; attach a fresh isolated audio track
+          const newTrack = await startIsolatedAudioCapture(selectAudioSource.value);
+          if (newTrack && localScreenStream) {
+            for (const t of localScreenStream.getAudioTracks()) {
+              localScreenStream.removeTrack(t);
+              t.stop();
+            }
+            localScreenStream.addTrack(newTrack);
+            await refreshAllOutboundViewers();
+          }
+        }
+      });
+    } catch {}
+  }
+
+  async function startIsolatedAudioCapture(sourceVal) {
+    stopIsolatedAudioCapture();
+    const parsed = parseAudioSourceValue(sourceVal);
+    if (parsed.mode === 'none') {
+      updateAudioStatusBadge('🔇 Sem áudio', 'muted');
+      return null;
+    }
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+
+    const ctx = new AudioCtx({ sampleRate: 48000, latencyHint: 'interactive' });
+    isolatedAudioCtx = ctx;
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+
+    await ctx.audioWorklet.addModule('/audio-worklet.js?v=16');
+    const worklet = new AudioWorkletNode(ctx, 'streamdisc-pcm-processor', {
+      numberOfInputs: 0,
+      numberOfOutputs: 1,
+      outputChannelCount: [2]
+    });
+    const dest = ctx.createMediaStreamDestination();
+    // Connect ONLY to MediaStreamDestination (never ctx.destination) so streamer has zero local echo!
+    worklet.connect(dest);
+
+    worklet.port.onmessage = (ev) => {
+      if (ev.data && typeof ev.data.level === 'number') {
+        setVuMeter(ev.data.level);
+      }
+    };
+
+    isolatedAudioWorklet = worklet;
+    isolatedAudioDest = dest;
+    isolatedAudioTrack = dest.stream.getAudioTracks()[0] || null;
+
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsOrigin = audioBridgeWsBase || `${protocol}//${window.location.host}`;
+    const qs = new URLSearchParams({ mode: parsed.mode });
+    if (parsed.pid) qs.set('pid', String(parsed.pid));
+
+    const audioWs = new WebSocket(`${wsOrigin}/ws-audio?${qs.toString()}`);
+    audioWs.binaryType = 'arraybuffer';
+    isolatedAudioWs = audioWs;
+
+    audioWs.addEventListener('message', (ev) => {
+      if (isolatedAudioWs !== audioWs) return;
+      if (ev.data instanceof ArrayBuffer) {
+        worklet.port.postMessage(ev.data, [ev.data]);
+        return;
+      }
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'audio-started') {
+          updateAudioStatusBadge('🛡️ Discord bloqueado');
+        } else if (msg.type === 'audio-error') {
+          updateAudioStatusBadge('⚠️ Erro no áudio', 'error');
+          showToast(`Áudio isolado: ${msg.message}`);
+        }
+      } catch {}
+    });
+
+    audioWs.addEventListener('close', () => {
+      if (isolatedAudioWs === audioWs) {
+        setVuMeter(0);
+      }
+    });
+
+    updateAudioStatusBadge('🛡️ Discord bloqueado');
+    return isolatedAudioTrack;
+  }
+
+  function stopIsolatedAudioCapture() {
+    if (isolatedAudioWs) {
+      try { isolatedAudioWs.close(); } catch {}
+      isolatedAudioWs = null;
+    }
+    if (isolatedAudioWorklet) {
+      try {
+        isolatedAudioWorklet.port.onmessage = null;
+        isolatedAudioWorklet.disconnect();
+      } catch {}
+      isolatedAudioWorklet = null;
+    }
+    if (isolatedAudioTrack) {
+      try { isolatedAudioTrack.stop(); } catch {}
+      isolatedAudioTrack = null;
+    }
+    isolatedAudioDest = null;
+    if (isolatedAudioCtx) {
+      isolatedAudioCtx.close().catch(() => {});
+      isolatedAudioCtx = null;
+    }
+    setVuMeter(0);
+  }
+
+  initIsolatedAudio();
 
   async function toggleScreenShare() {
     if (localScreenStream) {
@@ -605,18 +913,35 @@
 
     const preset = currentPreset();
     try {
+      // When native Windows isolated audio is available, NEVER request system audio from Chromium
+      // so Discord voices can NEVER leak even when sharing Entire Screen / Fullscreen games!
+      const useIsolatedAudio = isolatedAudioSupported && Boolean(selectAudioSource);
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: {
           width: { ideal: preset.width, max: preset.width },
           height: { ideal: preset.height, max: preset.height },
           frameRate: { ideal: preset.fps, max: preset.fps }
         },
-        audio: {
-          echoCancellation: false,
-          noiseSuppression: false,
-          autoGainControl: false
-        }
+        audio: useIsolatedAudio
+          ? false
+          : {
+              echoCancellation: false,
+              noiseSuppression: false,
+              autoGainControl: false
+            }
       });
+
+      if (useIsolatedAudio) {
+        try {
+          const isolatedTrack = await startIsolatedAudioCapture(selectAudioSource.value);
+          if (isolatedTrack) {
+            stream.addTrack(isolatedTrack);
+            showToast('🛡️ Som isolado ativo — vozes do Discord bloqueadas!');
+          }
+        } catch {
+          showToast('⚠️ Não foi possível iniciar o áudio isolado.');
+        }
+      }
 
       const videoTrack = stream.getVideoTracks()[0];
       if (videoTrack) {
@@ -646,6 +971,7 @@
       broadcastMyMediaState();
       await refreshAllOutboundViewers();
     } catch (err) {
+      stopIsolatedAudioCapture();
       if (err && err.name !== 'NotAllowedError') {
         showToast('Não foi possível iniciar captura de tela.');
       }
@@ -654,6 +980,7 @@
 
   function stopLocalScreen() {
     if (!localScreenStream) return;
+    stopIsolatedAudioCapture();
     localScreenStream.getTracks().forEach((t) => t.stop());
     localScreenStream = null;
     stopAntiThrottleKeepAlive();
