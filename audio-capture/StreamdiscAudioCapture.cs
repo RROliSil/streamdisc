@@ -141,22 +141,16 @@ namespace StreamdiscAudioCapture
                 GetWindowThreadProcessId(hWnd, out pid);
                 if (pid == 0 || pid == selfPid) return true;
 
-                string procName = "";
-                try
+                string procName = GetProcessNameSafe(pid);
+                if (!string.IsNullOrEmpty(procName))
                 {
-                    using (Process proc = Process.GetProcessById((int)pid))
-                    {
-                        procName = proc.ProcessName ?? "";
-                    }
+                    if (DISCORD_PROCESS_NAMES.Contains(procName)) return true;
+                    if (IGNORED_SYSTEM_PROCESSES.Contains(procName)) return true;
                 }
-                catch
+                else
                 {
-                    return true;
+                    procName = "Janela";
                 }
-
-                if (string.IsNullOrEmpty(procName)) return true;
-                if (DISCORD_PROCESS_NAMES.Contains(procName)) return true;
-                if (IGNORED_SYSTEM_PROCESSES.Contains(procName)) return true;
 
                 // Ignore tiny helper/overlay windows (but keep minimized/iconic windows like Alt-Tabbed games)
                 if (!IsIconic(hWnd))
@@ -254,6 +248,38 @@ namespace StreamdiscAudioCapture
             int cloaked = 0;
             int hr = DwmGetWindowAttribute(hWnd, 14 /* DWMWA_CLOAKED */, out cloaked, Marshal.SizeOf(typeof(int)));
             return hr == 0 && cloaked != 0;
+        }
+
+        private static string GetProcessNameSafe(uint pid)
+        {
+            IntPtr hProc = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+            if (hProc != IntPtr.Zero)
+            {
+                try
+                {
+                    StringBuilder pathBuf = new StringBuilder(512);
+                    int size = pathBuf.Capacity;
+                    if (QueryFullProcessImageName(hProc, 0, pathBuf, ref size) && size > 0)
+                    {
+                        return Path.GetFileNameWithoutExtension(pathBuf.ToString());
+                    }
+                }
+                finally
+                {
+                    CloseHandle(hProc);
+                }
+            }
+            try
+            {
+                using (Process proc = Process.GetProcessById((int)pid))
+                {
+                    return proc.ProcessName ?? "";
+                }
+            }
+            catch
+            {
+                return "";
+            }
         }
 
         // ==================== DISCORD ROOT PID LOOKUP ====================
@@ -722,5 +748,11 @@ namespace StreamdiscAudioCapture
 
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr hObject);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, uint dwProcessId);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern bool QueryFullProcessImageName(IntPtr hProcess, int dwFlags, StringBuilder lpExeName, ref int lpdwSize);
     }
 }

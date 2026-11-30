@@ -50,6 +50,7 @@
   const selectQuality = document.getElementById('select-quality');
   const selectCodec = document.getElementById('select-codec');
   const selectHint = document.getElementById('select-hint');
+  const browserAntiDiscordBadge = document.getElementById('browser-antidiscord-badge');
   const audioIsolationPanel = document.getElementById('audio-isolation-panel');
   const selectAudioSource = document.getElementById('select-audio-source');
   const btnRefreshAudio = document.getElementById('btn-refresh-audio');
@@ -592,20 +593,35 @@
     }
   }
 
-  function updateCaptureSurfaceTip(videoTrack) {
+  function updateCaptureSurfaceTip(videoTrack, hasAudioTrack = false) {
     if (!gamerTipBox || !videoTrack || typeof videoTrack.getSettings !== 'function') return;
     const settings = videoTrack.getSettings();
-    const audioNote = isolatedAudioSupported
-      ? ' Áudio isolado ativo (Discord bloqueado).'
-      : '';
-    if (settings.displaySurface === 'window') {
+    if (isolatedAudioSupported) {
+      if (settings.displaySurface === 'monitor') {
+        gamerTipBox.classList.remove('warn');
+        gamerTipBox.innerHTML =
+          '✅ <strong>Tela Inteira ativa:</strong> 60 FPS liberado! Áudio isolado ativo (Discord bloqueado).';
+      } else {
+        gamerTipBox.classList.remove('warn');
+        gamerTipBox.innerHTML =
+          '✅ <strong>Janela capturada:</strong> Áudio isolado ativo (Discord bloqueado).';
+      }
+      return;
+    }
+
+    if (settings.displaySurface === 'monitor') {
       gamerTipBox.classList.add('warn');
       gamerTipBox.innerHTML =
-        `⚠️ <strong>Captura de Janela detectada:</strong> Se o jogo parecer 30 FPS, use <em>Tela Cheia em Janela</em> ou compartilhe <strong>Tela Inteira</strong>!${audioNote}`;
-    } else if (settings.displaySurface === 'monitor') {
+        '🛡️ <strong>Tela Inteira (sem áudio do sistema):</strong> Áudio geral bloqueado para não vazar o Discord. Para passar o som do jogo, use <em>Tela Cheia em Janela</em> e escolha a aba <strong>Janela</strong>!';
+    } else if (settings.displaySurface === 'window') {
+      gamerTipBox.classList.remove('warn');
+      gamerTipBox.innerHTML = hasAudioTrack
+        ? '✅ <strong>Janela isolada ativa:</strong> Passando somente o som da janela/jogo — vozes do Discord bloqueadas!'
+        : 'ℹ️ <strong>Janela capturada sem áudio:</strong> Marque "Compartilhar áudio" na aba <strong>Janela</strong> (Chrome/Edge atualizado) para enviar só o som do jogo.';
+    } else if (settings.displaySurface === 'browser') {
       gamerTipBox.classList.remove('warn');
       gamerTipBox.innerHTML =
-        `✅ <strong>Tela Inteira ativa:</strong> 60 FPS liberado!${audioNote}`;
+        '✅ <strong>Aba isolada ativa:</strong> Passando somente o som desta aba (Discord bloqueado).';
     }
   }
 
@@ -742,6 +758,7 @@
       if (!caps) return;
 
       isolatedAudioSupported = true;
+      if (browserAntiDiscordBadge) browserAntiDiscordBadge.classList.add('hidden');
       audioIsolationPanel.classList.remove('hidden');
       await refreshAudioWindowsList();
 
@@ -913,23 +930,45 @@
 
     const preset = currentPreset();
     try {
-      // When native Windows isolated audio is available, NEVER request system audio from Chromium
-      // so Discord voices can NEVER leak even when sharing Entire Screen / Fullscreen games!
+      // When native Windows isolated audio is available, NEVER request system audio from Chromium.
+      // When running purely in the browser (online link, zero install), use Chromium's native
+      // per-window audio isolation (`windowAudio: 'window'`) and block system-wide audio (`systemAudio: 'exclude'`)
+      // so Discord voices can NEVER leak!
       const useIsolatedAudio = isolatedAudioSupported && Boolean(selectAudioSource);
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: {
-          width: { ideal: preset.width, max: preset.width },
-          height: { ideal: preset.height, max: preset.height },
-          frameRate: { ideal: preset.fps, max: preset.fps }
-        },
-        audio: useIsolatedAudio
-          ? false
-          : {
+      const displayOptions = useIsolatedAudio
+        ? {
+            video: {
+              width: { ideal: preset.width, max: preset.width },
+              height: { ideal: preset.height, max: preset.height },
+              frameRate: { ideal: preset.fps, max: preset.fps }
+            },
+            audio: false,
+            selfBrowserSurface: 'exclude'
+          }
+        : {
+            video: {
+              displaySurface: 'window',
+              width: { ideal: preset.width, max: preset.width },
+              height: { ideal: preset.height, max: preset.height },
+              frameRate: { ideal: preset.fps, max: preset.fps }
+            },
+            audio: {
               echoCancellation: false,
               noiseSuppression: false,
               autoGainControl: false
-            }
-      });
+            },
+            windowAudio: 'window',
+            systemAudio: 'exclude',
+            selfBrowserSurface: 'exclude'
+          };
+
+      const stream = await navigator.mediaDevices.getDisplayMedia(displayOptions);
+
+      const videoTrack = stream.getVideoTracks()[0];
+      const surface =
+        videoTrack && typeof videoTrack.getSettings === 'function'
+          ? videoTrack.getSettings().displaySurface
+          : '';
 
       if (useIsolatedAudio) {
         try {
@@ -941,14 +980,26 @@
         } catch {
           showToast('⚠️ Não foi possível iniciar o áudio isolado.');
         }
+      } else if (surface === 'monitor') {
+        // Hard safety lock: if an older browser ignored `systemAudio: 'exclude'` on Entire Screen,
+        // strip system audio immediately so Discord voices NEVER leak to viewers!
+        const sysAudioTracks = stream.getAudioTracks();
+        if (sysAudioTracks.length > 0) {
+          for (const t of sysAudioTracks) {
+            stream.removeTrack(t);
+            t.stop();
+          }
+          showToast('🛡️ Áudio do sistema bloqueado (Discord protegido). Use a aba Janela para som só do jogo!');
+        }
+      } else if (surface === 'window' && stream.getAudioTracks().length > 0) {
+        showToast('🛡️ Som exclusivo da janela ativo — vozes do Discord bloqueadas!');
       }
 
-      const videoTrack = stream.getVideoTracks()[0];
       if (videoTrack) {
         if ('contentHint' in videoTrack) {
           videoTrack.contentHint = selectHint.value || 'motion';
         }
-        updateCaptureSurfaceTip(videoTrack);
+        updateCaptureSurfaceTip(videoTrack, stream.getAudioTracks().length > 0);
         videoTrack.addEventListener('ended', () => {
           stopLocalScreen();
         });

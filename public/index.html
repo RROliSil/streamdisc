@@ -17,7 +17,7 @@
   <meta name="twitter:description" content="Transmita tela, jogos e câmera direto pelo navegador — sem instalar nada." />
   <meta name="twitter:image" content="https://streamdisc-11jorge.onrender.com/og-image.jpg" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%235865F2'/><polygon points='25,18 47,32 25,46' fill='white'/></svg>" />
-  <link rel="stylesheet" href="/style.css?v=16" />
+  <link rel="stylesheet" href="/style.css?v=17" />
 </head>
 <body>
   <!-- Tela de Entrada (Join Modal) -->
@@ -102,6 +102,11 @@
           <option value="motion" selected>Modo Jogo</option>
           <option value="detail">Modo Texto / Nitidez Estática</option>
         </select>
+        <div id="browser-antidiscord-badge" class="browser-antidiscord-badge">
+          <span>🛡️ <strong>Anti-Discord ativo</strong></span>
+          <small>Áudio do sistema bloqueado — só o som da janela/jogo passa.</small>
+        </div>
+
         <div id="audio-isolation-panel" class="audio-isolation-panel hidden">
           <div class="section-label audio-label-row">
             <span>ÁUDIO DA LIVE (SEM DISCORD)</span>
@@ -120,7 +125,7 @@
         </div>
 
         <div id="gamer-tip-box" class="gamer-tip-box">
-          🎮 <strong>Dica 60 FPS:</strong> Deixe o jogo em <em>Tela Cheia</em> ou <em>Tela Cheia em Janela</em> e escolha o jogo em <strong>Áudio da Live</strong> — o Discord nunca vaza!
+          🎮 <strong>Jogos (Valorant, etc.):</strong> Use <em>Tela Cheia em Janela</em> e compartilhe na aba <strong>Janela</strong> para aparecer na lista e passar só o som do jogo (sem Discord).
         </div>
       </div>
 
@@ -229,6 +234,6 @@
   <!-- Toast de aviso -->
   <div id="toast" class="toast hidden"></div>
 
-  <script src="/app.js?v=16"></script>
+  <script src="/app.js?v=17"></script>
 </body>
 </html>
