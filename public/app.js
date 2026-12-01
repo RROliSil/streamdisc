@@ -2370,6 +2370,164 @@
     'custom:emote1': '/emotes/custom-emote.png'
   };
 
+  // ==================== VALORANT DEFEAT DETECTOR -> VIEWER EMOTE SPAM ====================
+  const DEFEAT_DETECT_W = 160;
+  const DEFEAT_DETECT_H = 90;
+  const defeatCanvas = document.createElement('canvas');
+  defeatCanvas.width = DEFEAT_DETECT_W;
+  defeatCanvas.height = DEFEAT_DETECT_H;
+  const defeatCtx = defeatCanvas.getContext('2d', { willReadFrequently: true });
+  // Map<peerId, { streak: number, lastTriggeredAt: number }>
+  const defeatDetectState = new Map();
+
+  function isValorantDefeatCoral(r, g, b) {
+    return r >= 180 && r - g >= 85 && r - b >= 75 && g <= 135 && b <= 140;
+  }
+
+  function analyzeDefeatRegion(pixels, x0, x1, y0, y1) {
+    let total = 0;
+    let red = 0;
+    let lumSum = 0;
+    let bright = 0;
+    for (let y = y0; y < y1; y++) {
+      let rowOffset = y * DEFEAT_DETECT_W * 4;
+      for (let x = x0; x < x1; x++) {
+        const idx = rowOffset + x * 4;
+        const r = pixels[idx];
+        const g = pixels[idx + 1];
+        const b = pixels[idx + 2];
+        total++;
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        lumSum += lum;
+        if (lum > 120) bright++;
+        if (isValorantDefeatCoral(r, g, b)) red++;
+      }
+    }
+    return {
+      red: total ? red / total : 0,
+      avgLum: total ? lumSum / total : 255,
+      bright: total ? bright / total : 1
+    };
+  }
+
+  function isValorantDefeatFrame(video) {
+    if (!defeatCtx || !isValidVideo(video) || video.paused || video.readyState < 2) return false;
+    try {
+      defeatCtx.drawImage(video, 0, 0, DEFEAT_DETECT_W, DEFEAT_DETECT_H);
+      const pixels = defeatCtx.getImageData(0, 0, DEFEAT_DETECT_W, DEFEAT_DETECT_H).data;
+
+      // 1. Center "DERROTA" coral-red banner
+      const center = analyzeDefeatRegion(pixels, 54, 106, 38, 53);
+      if (center.red < 0.28 || center.red > 0.82) return false;
+
+      // 2. Coral-red text must span all 5 horizontal slices of the center banner
+      for (let s = 0; s < 5; s++) {
+        const sx0 = 56 + s * 10;
+        const slice = analyzeDefeatRegion(pixels, sx0, sx0 + 10, 39, 52);
+        if (slice.red < 0.16) return false;
+      }
+
+      // 3. Dark bands immediately above and below the banner
+      const above = analyzeDefeatRegion(pixels, 60, 100, 29, 36);
+      const below = analyzeDefeatRegion(pixels, 60, 100, 56, 64);
+      if (above.red > 0.08 || above.avgLum > 75 || below.red > 0.08 || below.avgLum > 75) {
+        return false;
+      }
+
+      // 4. Darkened outer left and right vignette areas
+      const left = analyzeDefeatRegion(pixels, 8, 38, 15, 75);
+      const right = analyzeDefeatRegion(pixels, 122, 152, 15, 75);
+      if (
+        left.red > 0.08 || left.avgLum > 72 || left.bright > 0.12 ||
+        right.red > 0.08 || right.avgLum > 72 || right.bright > 0.12
+      ) {
+        return false;
+      }
+
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function triggerDefeatEmoteSpam(tileEl) {
+    if (!tileEl) return;
+    const layer = document.createElement('div');
+    layer.className = 'defeat-spam-layer';
+    tileEl.appendChild(layer);
+
+    const totalEmotes = 62;
+    const emoteSrc = CUSTOM_EMOTES['custom:emote1'];
+
+    for (let i = 0; i < totalEmotes; i++) {
+      const delayMs = Math.round(Math.random() * 3200);
+      setTimeout(() => {
+        if (!layer.isConnected) return;
+        const img = document.createElement('img');
+        img.src = emoteSrc;
+        img.alt = '';
+        const isPop = i % 2 === 0;
+        img.className = `defeat-spam-emote ${isPop ? 'mode-pop' : 'mode-drop'}`;
+
+        const size = 54 + Math.round(Math.random() * 68);
+        img.style.width = `${size}px`;
+        img.style.height = `${size}px`;
+        img.style.left = `${-2 + Math.random() * 94}%`;
+        if (isPop) {
+          img.style.top = `${4 + Math.random() * 82}%`;
+        }
+
+        const rotStart = Math.round(-40 + Math.random() * 80);
+        const rotMid = Math.round(-25 + Math.random() * 50);
+        const rotEnd = Math.round(-45 + Math.random() * 90);
+        const driftX = Math.round(-60 + Math.random() * 120);
+        const dur = (2.3 + Math.random() * 1.4).toFixed(2);
+
+        img.style.setProperty('--rot-start', `${rotStart}deg`);
+        img.style.setProperty('--rot-mid', `${rotMid}deg`);
+        img.style.setProperty('--rot-end', `${rotEnd}deg`);
+        img.style.setProperty('--drift-x', `${driftX}px`);
+        img.style.setProperty('--dur', `${dur}s`);
+
+        layer.appendChild(img);
+      }, delayMs);
+    }
+
+    setTimeout(() => {
+      layer.remove();
+    }, 7600);
+  }
+
+  setInterval(() => {
+    const now = Date.now();
+    for (const item of activeTiles.values()) {
+      // ONLY run on remote streams being watched (NEVER on the streamer's own screen!)
+      if (item.isLocal || item.kind !== 'screen' || !item.video) continue;
+
+      let state = defeatDetectState.get(item.peerId);
+      if (!state) {
+        state = { streak: 0, lastTriggeredAt: 0 };
+        defeatDetectState.set(item.peerId, state);
+      }
+
+      if (now - state.lastTriggeredAt < 45_000) {
+        state.streak = 0;
+        continue;
+      }
+
+      if (isValorantDefeatFrame(item.video)) {
+        state.streak += 1;
+        if (state.streak >= 2) {
+          state.streak = 0;
+          state.lastTriggeredAt = now;
+          triggerDefeatEmoteSpam(item.el);
+        }
+      } else {
+        state.streak = 0;
+      }
+    }
+  }, 650);
+
   function spawnFloatingReaction(emoji, senderName) {
     const el = document.createElement('div');
     el.className = 'floating-reaction';
