@@ -1706,9 +1706,10 @@
       );
       const isPaused = manuallyPausedStreamers.has(peer.id);
 
-      if (chkAutoWatch.checked && !isPaused && !isActiveOrRequested) {
+      const autoWatchEnabled = !chkAutoWatch || chkAutoWatch.checked;
+      if (autoWatchEnabled && !isPaused && !isActiveOrRequested) {
         requestWatchStream(peer.id, false);
-      } else if ((!chkAutoWatch.checked || isPaused) && !isActiveOrRequested) {
+      } else if ((!autoWatchEnabled || isPaused) && !isActiveOrRequested) {
         upsertOptInTile(peer);
       }
     }
@@ -1972,7 +1973,6 @@
           ${isLocal
             ? ''
             : '<button class="tile-btn btn-direct-mode" title="Alternar para Modo Direto Cloudflare (anti-tela preta)">⚡ Direto</button><button class="tile-btn btn-reconnect" title="Reconectar WebRTC">🔄</button>'}
-          <button class="tile-btn btn-focus" title="Destacar no palco">🔍 Destacar</button>
           <button class="tile-btn btn-pip" title="Janela Flutuante (Picture-in-Picture)">🪟 PiP</button>
           <button class="tile-btn btn-fs" title="Tela Cheia">⛶ Tela Cheia</button>
           ${isLocal
@@ -2032,11 +2032,6 @@
         stopWatchingStreamer(peerId);
       });
     }
-
-    tile.querySelector('.btn-focus').addEventListener('click', () => {
-      spotlightKey = spotlightKey === key ? null : key;
-      updateStageLayout();
-    });
 
     tile.querySelector('.btn-pip').addEventListener('click', async () => {
       try {
@@ -2475,12 +2470,14 @@
   if (tunnelBadge) tunnelBadge.addEventListener('click', copyRoomLink);
   btnHeroScreen.addEventListener('click', toggleScreenShare);
   btnScreen.addEventListener('click', toggleScreenShare);
-  btnCam.addEventListener('click', toggleCamera);
-  btnMic.addEventListener('click', toggleMic);
+  if (btnCam) btnCam.addEventListener('click', toggleCamera);
+  if (btnMic) btnMic.addEventListener('click', toggleMic);
 
-  chkAutoWatch.addEventListener('change', () => {
-    syncRemoteStreams();
-  });
+  if (chkAutoWatch) {
+    chkAutoWatch.addEventListener('change', () => {
+      syncRemoteStreams();
+    });
+  }
 
   btnLeave.addEventListener('click', () => {
     window.location.href = '/';
