@@ -483,6 +483,24 @@
         spawnFloatingReaction(msg.emoji, msg.senderName);
         break;
       }
+
+      case 'defeat-spam': {
+        const localTile = activeTiles.get(`${myPeerId}:screen`);
+        if (localTile && localTile.el) {
+          const now = Date.now();
+          let state = defeatDetectState.get(myPeerId);
+          if (!state) {
+            state = { streak: 0, lastTriggeredAt: 0 };
+            defeatDetectState.set(myPeerId, state);
+          }
+          if (now - state.lastTriggeredAt >= 45_000) {
+            state.streak = 0;
+            state.lastTriggeredAt = now;
+            triggerDefeatEmoteSpam(localTile.el);
+          }
+        }
+        break;
+      }
     }
   }
 
@@ -2501,8 +2519,8 @@
   setInterval(() => {
     const now = Date.now();
     for (const item of activeTiles.values()) {
-      // ONLY run on remote streams being watched (NEVER on the streamer's own screen!)
-      if (item.isLocal || item.kind !== 'screen' || !item.video) continue;
+      // Runs on both remote streams and the streamer's local preview (when playing)
+      if (item.kind !== 'screen' || !item.video) continue;
 
       let state = defeatDetectState.get(item.peerId);
       if (!state) {
@@ -2521,6 +2539,9 @@
           state.streak = 0;
           state.lastTriggeredAt = now;
           triggerDefeatEmoteSpam(item.el);
+          if (!item.isLocal) {
+            sendWs({ type: 'defeat-spam', targetId: item.peerId });
+          }
         }
       } else {
         state.streak = 0;

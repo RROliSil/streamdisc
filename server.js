@@ -548,6 +548,16 @@ wss.on('connection', (ws) => {
         });
         break;
       }
+
+      case 'defeat-spam': {
+        const target = room.get(msg.targetId);
+        if (!target || target.id === sender.id) return;
+        sendJson(target.ws, {
+          type: 'defeat-spam',
+          streamerId: target.id
+        });
+        break;
+      }
     }
   });
 
